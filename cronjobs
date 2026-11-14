@@ -1,1 +1,1 @@
-0 19 * * * cd /app && python afvalwijzer.py >> cron.log 2>&1
+0 19 * * * cd /app && python afvalwijzer.py --pub2mqtt >> cron.log 2>&1
