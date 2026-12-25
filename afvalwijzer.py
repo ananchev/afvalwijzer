@@ -24,6 +24,7 @@ logging.basicConfig(level=logging.INFO,
 
 URL = os.environ["URL"]
 CATEGORIES = ["gft", "papier"]
+NO_DATE = "unknown" # mqtt payload for a category without an upcoming date
 TELEGRAM_CONF = "telegram-send.conf" # generate the conf file: telegram-send --configure --config <name>.conf
 
 # below environment variables would be set if script is started with --pub2mqtt
@@ -118,18 +119,35 @@ class Afvalwijzer():
 
         months = [(current_month_str, now.year), (next_month_str, next_month.year)]
 
-        response = requests.get(URL)
+        response = requests.get(URL, timeout=60)
+        response.raise_for_status()
         soup = BeautifulSoup(response.content, 'html.parser')
 
         # seek in the web page the dates for current and next month, for each trash-bin category 
         [self.parse_webpage(soup, m, c) for m in months for c in CATEGORIES]
 
+        # a page without any date for our categories is an error page or a changed layout, not "no pickups planned":
+        # stop here, so the last published dates are kept
+        if not any(soup.select(f".column .{c} .span-line-break") for c in CATEGORIES):
+            raise RuntimeError("No collection dates found on the page at all.")
+
         # get the next collection date per category
         for cat in CATEGORIES:
-            next_date = next(d for d in self.collection_dates if cat in d[0] and datetime.today().date() < d[1])
+            next_date = next((d for d in self.collection_dates if cat in d[0] and datetime.today().date() < d[1]), None)
+
+            # normal in December: the calendar for next year is not online yet. Clear the old date of this bin only.
+            if next_date is None:
+                logging.info(f"No upcoming {cat} collection date on the page.")
+                if self.pub2mqtt:
+                    self.mqtt_msgs.append({"topic":f"{MQTT_TOPIC}/{cat}", "payload":NO_DATE})
+                continue
+
             logging.info(f"Next {cat} collection date: {next_date[1].strftime('%d-%B-%Y')}.")
 
-            self.publish_to_telegram(next_date)
+            try:
+                self.publish_to_telegram(next_date)
+            except Exception:
+                logging.info(f"Telegram reminder for {cat} failed.", exc_info=True)
 
             if self.pub2mqtt:
                 self.mqtt_msgs.append({"topic":f"{MQTT_TOPIC}/{cat}", "payload":next_date[1].strftime('%A, %d %b')})
